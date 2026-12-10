@@ -1,15 +1,22 @@
 
 import re
+import json
 import urllib.parse
+import requests
+import shutil
+import subprocess
+import webbrowser
 
 import feedparser
 import html2text
 from bs4 import BeautifulSoup
 from io import BytesIO
 from pypdf import PdfReader
+from pathlib import Path
 
 BASE_URL = "https://export.arxiv.org/api/query"
-
+BOOKMARKS_FILE = Path.home() / ".rescli_bookmarks.json"
+HEADERS = {"User-agent": "ResCLI/1.0(arXiv Reader)"}
 
 def main():
 	print(build_url("au:hinton"))
@@ -152,6 +159,87 @@ def extract_pdf_text(pdf_bytes):
 
 	full_text = "\n\n".join(pages_text)
 	return re.sub(r"\n{3,}", "\n\n", full_text).strip()
+
+def load_bookmarks(filepath=BOOKMARKS_FILE):
+	path = Path(filepath)
+	if not path.exists():
+		return []
+	try:
+		with open(path, "r", encoding="utf-8") as file:
+			data = json.load(file)
+			if isinstance(data, list):
+				return data
+			else:
+				return []
+	except (json.JSONDecodeError, OSError):
+		return []
+
+def save_bookmarks(bookmarks,filepath=BOOKMARKS_FILE):
+	path = Path(filepath)
+	with open(path, "w", encoding="utf-8") as file:
+		json.dump(bookmarks,file, indent=2, ensure_ascii=False)
+
+def toggle_bookmark(paper,filepath=BOOKMARKS_FILE):
+	bookmarks = load_bookmarks(filepath)
+	paper_id = paper.get("id")
+	if not paper_id:
+		return False
+
+	if any(b.get("id") == paper_id for b in bookmarks):
+		bookmarks = [b for b in bookmarks if b.get("id") != paper_id]
+		save_bookmarks(bookmarks, filepath)
+		return False
+	else:
+		bookmarks.append(paper)
+		save_bookmarks(bookmarks, filepath)
+		return True
+
+
+def fetch_feed(query="", category="cs.AI", start=0, max_results=15, sort_by=None):
+	url = build_url(query=query, category=category, start=start, max_results=max_results, sort_by=sort_by)
+	response = requests.get(url,headers=HEADERS, timeout=15)
+	response.raise_for_status()
+	return parse_feed(response.text)
+
+def fetch_full_paper(paper):
+	paper_id = paper.get("id", "").strip()
+	if not paper_id:
+		return ""
+	html_resp = requests.get(f"https://arxiv.org/html/{paper_id}",headers=HEADERS, timeout=15)
+	if html_resp.status_code == 200 and "text/html" in html_resp.headers.get("Content-Type", ""):
+		return html_paper_to_markdown(html_resp.text)
+
+	pdf_url = paper.get("pdf_url") or f"https://arxiv.org/pdf/{paper_id}"
+	pdf_resp = requests.get(pdf_url, headers=HEADERS, timeout=20)
+	pdf_resp.raise_for_status()
+	return extract_pdf_text(pdf_resp.content)
+
+def download_pdf(paper,folder=Path.home()/"Downloads"):
+	paper_id = paper.get("id", "").strip()
+	if not paper_id:
+		raise ValueError("Paper ID missing")
+
+	pdf_url = paper.get("pdf_url") or f"https://arxiv.org/pdf/{paper_id}"
+	out_dir = Path(folder)
+	out_dir.mkdir(parents=True, exist_ok=True)
+	safe_name = paper_id.replace("/", "_") + ".pdf"
+	dest = out_dir/safe_name
+
+	resp = requests.get(pdf_url, headers=HEADERS, timeout=25)
+	resp.raise_for_status()
+	dest.write_bytes(resp.content)
+	return str(dest)
+
+
+def open_browser(url):
+	if not url:
+		return False
+	if shutil.which("termux-open-url"):
+		subprocess.run(["termux-open-url", url], check=False)
+		return True
+	else:
+		return webbrowser.open(url)
+		
 
 
 if __name__ == "__main__":

@@ -166,3 +166,87 @@ def test_extract_pdf_text():
     text = project.extract_pdf_text(pdf_bytes)
     assert "Voxel Physics Engine" in text
 
+
+
+def test_bookmarks(tmp_path):
+    bm_file = tmp_path / "bookmarks.json"
+    paper = {"id": "1706.03762v7", "title": "Attention Is All You Need"}
+
+    # Missing file returns empty list
+    assert project.load_bookmarks(bm_file) == []
+
+    # First toggle saves the paper
+    assert project.toggle_bookmark(paper, bm_file) is True
+    saved = project.load_bookmarks(bm_file)
+    assert len(saved) == 1
+    assert saved[0]["id"] == "1706.03762v7"
+
+    # Second toggle removes it
+    assert project.toggle_bookmark(paper, bm_file) is False
+    assert project.load_bookmarks(bm_file) == []
+
+    # Corrupted JSON fails safely
+    bm_file.write_text("{invalid json", encoding="utf-8")
+    assert project.load_bookmarks(bm_file) == []
+
+
+
+class DummyResponse:
+    def __init__(self, status_code=200, text="", content=b"", headers=None):
+        self.status_code = status_code
+        self.text = text
+        self.content = content
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise project.requests.HTTPError(f"HTTP {self.status_code}")
+
+
+def test_fetch_feed(monkeypatch):
+    sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/2401.00001v1</id>
+        <title>Test Paper</title>
+        <summary>Short abstract.</summary>
+        <published>2024-01-01T00:00:00Z</published>
+        <author><name>Ada Lovelace</name></author>
+      </entry>
+    </feed>"""
+
+    monkeypatch.setattr(
+        project.requests,
+        "get",
+        lambda *args, **kwargs: DummyResponse(200, text=sample_xml),
+    )
+    papers = project.fetch_feed(query="voxel")
+    assert len(papers) == 1
+    assert papers[0]["id"] == "2401.00001v1"
+    assert papers[0]["title"] == "Test Paper"
+
+
+def test_fetch_full_paper(monkeypatch):
+    # Path 1: HTML available
+    monkeypatch.setattr(
+        project.requests,
+        "get",
+        lambda *args, **kwargs: DummyResponse(
+            200, text=SAMPLE_HTML, headers={"Content-Type": "text/html; charset=utf-8"}
+        ),
+    )
+    md = project.fetch_full_paper({"id": "2401.00001v1"})
+    assert "# Voxel Simulation" in md
+
+    # Path 2: HTML 404 -> falls back to PDF extraction
+    pdf_bytes = make_sample_pdf("Fallback PDF Text")
+
+    def fake_get(url, *args, **kwargs):
+        if "/html/" in url:
+            return DummyResponse(404)
+        return DummyResponse(200, content=pdf_bytes)
+
+    monkeypatch.setattr(project.requests, "get", fake_get)
+    text = project.fetch_full_paper({"id": "1706.03762v7"})
+    assert "Fallback PDF Text" in text
+
