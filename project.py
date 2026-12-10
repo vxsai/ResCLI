@@ -221,13 +221,17 @@ def fetch_full_paper(paper):
 	pdf_resp.raise_for_status()
 	return extract_pdf_text(pdf_resp.content)
 
-def download_pdf(paper,folder=Path.home()/"Downloads"):
+def download_pdf(paper,folder=None):
 	paper_id = paper.get("id", "").strip()
 	if not paper_id:
 		raise ValueError("Paper ID missing")
 
 	pdf_url = paper.get("pdf_url") or f"https://arxiv.org/pdf/{paper_id}"
-	out_dir = Path(folder)
+	if folder is None:
+		termux_dl = Path.home()/"storage"/ "downloads"
+		out_dir = termux_dl if termux_dl.exists() else Path.home()/"Downloads"
+	else:
+		out_dir = Path(folder)
 	out_dir.mkdir(parents=True, exist_ok=True)
 	safe_name = paper_id.replace("/", "_") + ".pdf"
 	dest = out_dir/safe_name
@@ -340,7 +344,11 @@ class ResCLIApp(App):
 
 class ReaderScreen(Screen):
 	BINDINGS = [
-		("b", "go_back", "Back")
+		("b", "go_back", "Back"),
+		("o", "open_browser", "Open Browser"),
+		("s", "toggle_bookmark", "Bookmark"),
+		("f", "load_full", "Full Paper"),
+		("d", "download_pdf", "Download Paper")
 	]
 
 	def __init__(self,paper):
@@ -359,9 +367,57 @@ class ReaderScreen(Screen):
 		self.query_one("#Content", Markdown).update(content)
 		self.query_one("#Status", Static).update("Abstract loaded")
 
-	def action_go_back(self):
+	def action_go_back(self) -> None:
 		self.dismiss()
 
+	def set_status(self, message: str) -> None:
+		self.query_one("#Status", Static).update(message)
+
+	def action_toggle_bookmark(self) -> None:
+		try:
+			saved = toggle_bookmark(self.p)
+			if saved:
+				self.set_status("Saved")
+			else:
+				self.set_status("Removed")
+		except Exception as e:
+			self.set_status(f"Error: {e}")
+
+	def action_open_browser(self) -> None:
+		try:
+			url = self.p.get("pdf_url")
+			if url:
+				open= open_browser(url)
+				if open:
+					self.set_status("Opening...")
+				else:
+					self.set_status("Failed to Open")
+			else:
+				self.set_status("No URL Found")
+		except Exception as e:
+			self.set_status(f"Error: {e}")
+
+	@work(exclusive=True)
+	async def action_load_full(self) -> None:
+		self.set_status("Fetching from arXiv...")
+		try:
+			paper = await asyncio.to_thread(fetch_full_paper, self.p)
+			if paper:
+				await self.query_one("#Content", Markdown).update(paper)
+				self.set_status("Full Paper loaded")
+			else:
+				self.set_status("Full Paper unavailable")
+		except Exception as e:
+			self.set_status(f"Error: {e}")
+
+	@work(exclusive=True)
+	async def action_download_pdf(self) -> None:
+		self.set_status("Downloading PDF...")
+		try:
+			path = await asyncio.to_thread(download_pdf, self.p)
+			self.set_status(f"Saved {path}")
+		except Exception as e:
+			self.set_status(f"Error: {e}")
 
 if __name__ == "__main__":
 	main()
