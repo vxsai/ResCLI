@@ -202,7 +202,7 @@ def toggle_bookmark(paper,filepath=BOOKMARKS_FILE):
 		return True
 
 
-def fetch_feed(query="", category="cs.AI", start=0, max_results=15, sort_by=None):
+def fetch_feed(query="", category="cs.AI", start=0, max_results=20, sort_by=None):
 	url = build_url(query=query, category=category, start=start, max_results=max_results, sort_by=sort_by)
 	response = requests.get(url,headers=HEADERS, timeout=15)
 	response.raise_for_status()
