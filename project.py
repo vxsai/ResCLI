@@ -14,12 +14,19 @@ from io import BytesIO
 from pypdf import PdfReader
 from pathlib import Path
 
+import asyncio
+from textual import work
+from textual.app import App, ComposeResult
+from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static, Markdown
+from textual.screen import Screen
+from textual.containers import VerticalScroll
+
 BASE_URL = "https://export.arxiv.org/api/query"
 BOOKMARKS_FILE = Path.home() / ".rescli_bookmarks.json"
 HEADERS = {"User-agent": "ResCLI/1.0(arXiv Reader)"}
 
 def main():
-	print(build_url("au:hinton"))
+	ResCLIApp().run()
 
 def build_url(query="", category="cs.AI", start=0, max_results=10, sort_by=None):
 	query = query.strip()
@@ -240,6 +247,120 @@ def open_browser(url):
 	else:
 		return webbrowser.open(url)
 		
+
+class ResCLIApp(App):
+    TITLE = "ResCLI"
+    SUB_TITLE = "arXiv Terminal Reader"
+
+    CSS = """
+    #status {
+        padding: 0 1;
+        color: $text-muted;
+    }
+    ListView {
+        height: 1fr;
+    }
+    """
+
+    BINDINGS = [
+        ("q", "quit", "Quit"),
+        ("/", "focus_search", "Search"),
+        ("r", "refresh_feed", "Refresh"),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.papers = []
+        self.query = ""
+        self.category = "cs.AI"
+        self.start = 0
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Input(placeholder="Search arXiv (or cat:cs.GR)...", id="search")
+        yield Static("Loading papers...", id="status")
+        yield ListView(id="paper-list")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.load_papers()
+
+    def set_status(self, message: str) -> None:
+        self.query_one("#status", Static).update(message)
+
+    def action_focus_search(self) -> None:
+        self.query_one("#search", Input).focus()
+
+    def action_refresh_feed(self) -> None:
+        self.load_papers()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        if text.lower().startswith("cat:"):
+            self.category = text[4:].strip() or "cs.AI"
+            self.query = ""
+        else:
+            self.query = text
+        self.start = 0
+        self.query_one("#paper-list", ListView).focus()
+        self.load_papers()
+
+    @work(exclusive=True)
+    async def load_papers(self) -> None:
+        self.set_status("Fetching from arXiv...")
+        try:
+            papers = await asyncio.to_thread(
+                fetch_feed,
+                query= self.query,
+                category=self.category,
+                start=self.start,
+            )
+            await self.update_paper_list(papers)
+        except Exception as e:
+            self.set_status(f"Error: {e}")
+
+    async def update_paper_list(self, papers: list) -> None:
+        self.papers = papers
+        lv = self.query_one("#paper-list", ListView)
+        await lv.clear()
+        if not papers:
+            self.set_status("No papers found.")
+            return
+        for p in papers:
+            title = p.get("title") or "Untitled"
+            pub = (p.get("published") or "")[:10]
+            await lv.append(ListItem(Label(f"[{pub}] {title}", markup=False)))
+        label= f"Query: {self.query}" if self.query else f"Category: {self.category}"
+        self.set_status(f"{label} | {len(papers)} papers")
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if event.index is not None and 0 <= event.index < len(self.papers):
+            chosen_paper = self.papers[event.index]
+            self.push_screen(ReaderScreen(chosen_paper))
+
+class ReaderScreen(Screen):
+	BINDINGS = [
+		("b", "go_back", "Back")
+	]
+
+	def __init__(self,paper):
+		super().__init__()
+		self.p = paper
+	
+	def compose(self) -> ComposeResult:
+		yield Header()
+		yield Static("Loading...", id="Status")
+		with VerticalScroll():
+			yield Markdown("", id="Content")
+		yield Footer()
+
+	def on_mount(self) -> None:
+		content = format_paper(self.p)
+		self.query_one("#Content", Markdown).update(content)
+		self.query_one("#Status", Static).update("Abstract loaded")
+
+	def action_go_back(self):
+		self.dismiss()
 
 
 if __name__ == "__main__":
