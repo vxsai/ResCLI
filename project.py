@@ -270,6 +270,9 @@ class ResCLIApp(App):
         ("q", "quit", "Quit"),
         ("/", "focus_search", "Search"),
         ("r", "refresh_feed", "Refresh"),
+        ("n", "next_page", "Next"),
+        ("p", "prev_page", "Prev"),
+        ("b", "toggle_bookmarks", "Bookmarks")
     ]
 
     def __init__(self):
@@ -278,6 +281,7 @@ class ResCLIApp(App):
         self.query = ""
         self.category = "cs.AI"
         self.start = 0
+        self.viewing_bookmarks = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -296,6 +300,7 @@ class ResCLIApp(App):
         self.query_one("#search", Input).focus()
 
     def action_refresh_feed(self) -> None:
+        self.viewing_bookmarks = False
         self.load_papers()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -307,6 +312,7 @@ class ResCLIApp(App):
             self.query = text
         self.start = 0
         self.query_one("#paper-list", ListView).focus()
+        self.viewing_bookmarks = False
         self.load_papers()
 
     @work(exclusive=True)
@@ -341,6 +347,38 @@ class ResCLIApp(App):
         if event.index is not None and 0 <= event.index < len(self.papers):
             chosen_paper = self.papers[event.index]
             self.push_screen(ReaderScreen(chosen_paper))
+
+    def action_next_page(self) -> None:
+        if self.viewing_bookmarks:
+            return
+        self.start += getattr(self, "max_results", 20)
+        self.load_papers()
+
+    def action_prev_page(self) -> None:
+        if self.viewing_bookmarks:
+            return
+        step = getattr(self, "max_results", 20)
+        if self.start == 0:
+            self.set_status("Already on first page")
+            return
+        self.start = max(0, self.start - step)
+        self.load_papers()
+
+    async def action_toggle_bookmarks(self) -> None:
+        if self.viewing_bookmarks:
+            self.viewing_bookmarks = False
+            self.load_papers()
+            return
+
+        self.viewing_bookmarks = True
+        saved = load_bookmarks()
+        if isinstance(saved, dict):
+            saved = list(saved.values())
+        await self.update_paper_list(saved)
+        self.set_status(
+            f"Bookmarks | {len(saved)} saved" if saved else "No bookmarks saved yet"
+        )
+
 
 class ReaderScreen(Screen):
 	BINDINGS = [
